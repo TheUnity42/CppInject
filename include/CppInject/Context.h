@@ -3,8 +3,10 @@
 #include "Activator.h"
 #include "Component.h"
 #include "Destroyer.h"
+#include "InjectException.h"
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <type_traits>
 #include <typeindex>
 #include <typeinfo>
@@ -72,9 +74,10 @@ private:
 
 private:
   std::unordered_map<std::type_index, TypeContainer>
-      components;   ///< the map of components
-  Context *parent;  ///< the parent context
-  std::mutex mutex; ///< Mutex to thread lock the context
+      components;           ///< the map of components
+  Context *parent;          ///< the parent context
+  std::mutex mutex;         ///< Mutex to thread lock the context
+  bool initialized = false; ///< if the components have been initialized
 
   /**
    * @brief checks if a component of type is registered
@@ -108,7 +111,7 @@ private:
     return components[type];
   }
 
-  template <class T> void *create_or_return_instance(TypeContainer *container) {
+  void *create_or_return_instance(TypeContainer *container) {
     // check if the container has an instance already
     if (container->instance != nullptr) {
       // we have an instance, return it
@@ -120,12 +123,11 @@ private:
       // if there is no parent, we create it here
       if (container->scope != LOCAL_SCOPE && this->parent != nullptr) {
         // recurse
-        return this->parent->create_or_return_instance<T>(container);
+        return this->parent->create_or_return_instance(container);
       } else {
         // create the value here
         void *value = container->activator.getFactory()(this);
         container->instance = value;
-        container->destroyer = new TDestroyer<T>(this);
         // return the value
         return value;
       }
@@ -179,13 +181,13 @@ public:
    * @param manager the manager to use for the component
    * @tparam scope the scope of the component
    */
-  template <Scope scope>
-  void configure(const std::type_info &typeInfo,
-                 const ComponentManager &manager) {
-    if (components.find(typeInfo) == components.end()) {
-      components[typeInfo] = TypeContainer{manager, nullptr, scope, nullptr};
-    }
-  }
+  // template <Scope scope>
+  // void configure(const std::type_info &typeInfo,
+  //                const ComponentManager &manager) {
+  //   if (components.find(typeInfo) == components.end()) {
+  //     components[typeInfo] = TypeContainer{manager, nullptr, scope, nullptr};
+  //   }
+  // }
 
   /**
    * @brief configures a component with the given factory and destroyer
@@ -195,26 +197,34 @@ public:
    * @param factory the factory method
    * @param destroyer the destroyer method
    */
-  template <Scope scope = GLOBAL_SCOPE>
-  void configure(const std::type_info &typeInfo, const FactoryMethod &factory,
-                 const DestroyerMethod &destroyer) {
-    configure<scope>(typeInfo, ComponentManager(factory, destroyer));
-  }
+  // template <Scope scope = GLOBAL_SCOPE>
+  // void configure(const std::type_info &typeInfo, const FactoryMethod
+  // &factory,
+  //                const DestroyerMethod &destroyer) {
+  //   configure<scope>(typeInfo, ComponentManager(factory, destroyer));
+  // }
 
   template <class T, Scope scope = GLOBAL_SCOPE>
-  void configure(const ComponentManager &activator) {
-    configure<scope>(typeid(T), activator);
+  void configure(const ComponentManager &manager) {
+    if(initialized) {
+      throw InjectException("Adding components to the context after it has been initialized is not currently supported");
+    }
+    // configure<scope>(typeid(T), activator);
+    if (components.find(typeid(T)) == components.end()) {
+      components[typeid(T)] =
+          TypeContainer{manager, new TDestroyer<T>(this), scope, nullptr};
+    }
   }
 
   template <class T, Scope scope = GLOBAL_SCOPE>
   void configure(const FactoryMethod &factory) {
-    configure<scope>(typeid(T), factory, defaultDestroyer<T>);
+    configure<T, scope>(factory, defaultDestroyer<T>);
   }
 
   template <class T, Scope scope = GLOBAL_SCOPE>
   void configure(const FactoryMethod &factory,
                  const DestroyerMethod &destroyer) {
-    configure<scope>(typeid(T), factory, destroyer);
+    configure<T, scope>(ComponentManager(factory, destroyer));
   }
 
   /**
@@ -229,8 +239,7 @@ public:
   void configure() {
     static_assert(!std::is_base_of<CppInject::Component, T>::value,
                   "type must not be a Component");
-    configure<scope>(typeid(T),
-                     ComponentManager(defaultFactory<T>, defaultDestroyer<T>));
+    configure<T, scope>(ComponentManager(defaultFactory<T>, defaultDestroyer<T>));
   }
 
   /**
@@ -245,8 +254,7 @@ public:
   void configure() {
     static_assert(std::is_base_of<CppInject::Component, T>::value,
                   "type must be a Component");
-    configure<scope>(typeid(T), ComponentManager(defaultBeanFactory<T>,
-                                                 defaultDestroyer<T>));
+    configure<T, scope>(ComponentManager(defaultBeanFactory<T>, defaultDestroyer<T>));
   }
 
   /**
@@ -271,7 +279,7 @@ public:
     // component
     if (container != nullptr) {
       // get the value
-      value = this->create_or_return_instance<T>(container);
+      value = this->create_or_return_instance(container);
     }
 
     return static_cast<T *>(value);
@@ -353,12 +361,47 @@ public:
   T *constructor(Args &&...args) {
     T *t = new T(std::forward<Args>(args)...);
 
-    if (((Component *)t)->postConstruct(this)) {
+    std::optional<std::string> pcopt = ((Component *)t)->postConstruct(this);
+
+    if (!pcopt) {
       return t;
     } else {
       delete t;
       return nullptr;
     }
+  }
+
+  template <class T> void insert(T *t) {
+    // check if we have this type managed
+    TypeContainer *container = this->find_container<T>();
+
+    if (container != nullptr) {
+      if (container->instance != nullptr) {
+        this->release<T>();
+      }
+      container->instance = t;
+      container->destroyer = new TDestroyer<T>(this);
+    }
+  }
+
+  void initialize() {
+    if (initialized)
+      return; // only init once
+    // recurse up to parent first
+    if (parent != nullptr) {
+      parent->initialize();
+    }
+    // iterate through the types we have
+    for (std::pair<const std::type_index, CppInject::Context::TypeContainer>
+             &component : components) {
+      // check if the instance doesn't exist
+      if (component.second.instance == nullptr) {
+        // create the instance
+        create_or_return_instance(&component.second);
+      }
+    }
+    // set that we're initialized
+    initialized = true;
   }
 };
 

@@ -41,7 +41,7 @@ public:
   ~SimpleThreadPool();
 
   template <class T, typename... Args>
-  [[nodiscard]] std::shared_future<typename std::result_of<T(Args...)>::type>
+  [[nodiscard]] std::shared_future<typename std::invoke_result<T, Args...>::type>
   enqueue(T &&t, Args &&...args);
 
   SimpleThreadPool(SimpleThreadPool &&) = delete;
@@ -51,10 +51,10 @@ public:
 };
 
 template <class T, typename... Args>
-std::shared_future<typename std::result_of<T(Args...)>::type>
+std::shared_future<typename std::invoke_result<T, Args...>::type>
 SimpleThreadPool::enqueue(T &&t, Args &&...args) {
   // get the type returned by the callable
-  using ret_t = typename std::result_of<T(Args...)>::type;
+  using ret_t = typename std::invoke_result<T, Args...>::type;
   // create task
   std::shared_ptr<std::packaged_task<ret_t()>> task =
       std::make_shared<std::packaged_task<ret_t()>>(

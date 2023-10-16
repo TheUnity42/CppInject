@@ -1,5 +1,8 @@
 #pragma once
 
+#include <optional>
+#include <string>
+
 namespace CppInject {
 class Context;
 
@@ -30,8 +33,8 @@ class Component {
      * @return true if the configuration was successful
      * @return false false if the configuration failed
      */
-    virtual bool postConstruct(Context* context) {
-        return true;
+    virtual std::optional<std::string> postConstruct(Context* context) {
+        return std::nullopt;
     }
 };
 } // namespace CppInject

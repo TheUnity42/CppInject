@@ -2,7 +2,9 @@
 
 #include <iostream>
 #include <memory>
+#include <optional>
 #include "Component.h"
+#include "InjectException.h"
 
 namespace CppInject {
 
@@ -44,12 +46,15 @@ void *defaultFactory(Context *) {
 template <class T>
 void *defaultBeanFactory(Context * ctx) {
     T* bean = new T();
-    if(((Component*)bean)->postConstruct(ctx)) {
+    std::optional<std::string> pcopt = ((Component*)bean)->postConstruct(ctx);
+    if(!pcopt) {
         return bean;
     } else {
-        std::cerr << "Failure in postconstruct for type " << typeid(T).name() << std::endl;
         delete bean;
-        return nullptr;
+        throw InjectException("Failure occured in postconstruct for type " + std::string(typeid(T).name()) + "\n\tError was: " + pcopt.value());
+        // std::cerr << "Failure in postconstruct for type " << typeid(T).name() << std::endl;
+        
+        // return nullptr;
     }
 }
 
